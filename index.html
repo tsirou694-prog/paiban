@@ -308,9 +308,9 @@ header h1{font-size:17px;font-family:'SimHei','黑体',sans-serif;letter-spacing
         <button class="fi-rm" onclick="removeFile()">✕ 移除</button>
       </div>
 
-      <!-- 标题确认面板（上传后弹出，确认后才正式解析） -->
+      <!-- 仅在未自动识别到主标题时显示 -->
       <div class="title-confirm-panel" id="titleConfirmPanel">
-        <div class="tcp-header">请确认公文主标题和副标题后再开始解析</div>
+        <div class="tcp-header">未识别到公文标题，请手动输入后开始解析</div>
         <div class="tcp-row">
           <span class="tcp-label">公文主标题</span>
           <input class="tcp-input" id="tcpTitle" type="text" placeholder="自动检测中…">
@@ -417,9 +417,10 @@ let tableCount    = 0;
 let detectedTitle = '';
 let paraIdCounter = 0;
 let currentInputMode = 'file';
-// 已确认的主副标题（经用户在 titleConfirmPanel 确认后写入）
+// 自动识别或经用户确认的主副标题
 let confirmedTitle    = '';
 let confirmedSubtitle = '';
+let confirmedTitleSource = '';
 
 // 表格选项联动
 function onTableOptChange(){
@@ -465,11 +466,11 @@ function handleFile(f){
   currentFile=f;
   currentInputMode='file';
   confirmedTitle='';confirmedSubtitle='';
+  confirmedTitleSource='';
   document.getElementById('fiName').textContent=f.name;
   document.getElementById('fiMeta').textContent=(f.size/1024).toFixed(1)+' KB · '+ext.toUpperCase();
   document.getElementById('finfo').classList.add('on');
-  // 显示标题确认面板，预填检测值
-  showTitleConfirmPanel(f,ext);
+  detectTitlesBeforeParse(f,ext,true);
 }
 
 function usePastedText(){
@@ -478,11 +479,12 @@ function usePastedText(){
   currentFile=new File([text], '片段.txt', {type:'text/plain'});
   currentInputMode='paste';
   confirmedTitle='';confirmedSubtitle='';
+  confirmedTitleSource='';
   document.getElementById('fileInput').value='';
   document.getElementById('fiName').textContent='粘贴文本';
   document.getElementById('fiMeta').textContent=(new Blob([text]).size/1024).toFixed(1)+' KB · TXT · 正文片段可无标题';
   document.getElementById('finfo').classList.add('on');
-  showTitleConfirmPanel(currentFile,'txt');
+  detectTitlesBeforeParse(currentFile,'txt',false);
 }
 
 function clearPastedText(){
@@ -490,43 +492,50 @@ function clearPastedText(){
   if(currentInputMode==='paste') removeFile();
 }
 
-async function showTitleConfirmPanel(f,ext){
+async function detectTitlesBeforeParse(f,ext,autoParseWhenDetected){
   const panel=document.getElementById('titleConfirmPanel');
   const tcpTitle=document.getElementById('tcpTitle');
   const tcpSubtitle=document.getElementById('tcpSubtitle');
   tcpTitle.value='';tcpSubtitle.value='';
   tcpTitle.placeholder='自动检测中…';
-  panel.classList.add('on');
+  panel.classList.remove('on');
   // 快速扫描：只提取文本用于标题检测，不完整走分类流程
   try{
     const extracted=ext==='txt'?await extractTxt(f):await extractDocx(f);
     const wordStyleTitle=extracted.wordStyleTitle||'';
     const plainLines=extracted.items.filter(i=>!i.isTable).map(i=>i.text);
-    const fileNameForTitle=currentInputMode==='paste'?'':f.name;
-    const ti=detectTitleArea(wordStyleTitle,fileNameForTitle,plainLines);
+    const ti=detectTitleArea(wordStyleTitle,plainLines);
     tcpTitle.value=ti.title||'';
     tcpTitle.placeholder='请输入主标题，或留空';
-    // 简单副标题检测：查找破折号开头或括号年份格式
-    const subtitleCandidate=plainLines.find(t=>
-      /^——/.test(t)||/^（\d{4}年/.test(t)||/^—/.test(t)
-    )||'';
-    tcpSubtitle.value=subtitleCandidate;
+    tcpSubtitle.value=ti.subtitle||'';
+    if(ti.source!=='none'&&autoParseWhenDetected){
+      confirmedTitle=ti.title;
+      confirmedSubtitle=ti.subtitle;
+      confirmedTitleSource=ti.source;
+      showToast(ti.subtitle?'已识别主标题和副标题，正在自动解析':'已识别主标题，正在自动解析');
+      runPreview();
+      return;
+    }
+    panel.classList.add('on');
     if(ti.source!=='none') showToast('已自动检测标题，请确认后开始解析');
-    else showToast('未检测到主标题，可留空按正文片段解析');
+    else showToast('未检测到主标题，请手动输入或按正文片段解析');
   }catch(e){
     tcpTitle.placeholder='检测失败，请手动填写';
+    panel.classList.add('on');
   }
 }
 
 function confirmTitleAndParse(){
   confirmedTitle   =document.getElementById('tcpTitle').value.trim();
   confirmedSubtitle=document.getElementById('tcpSubtitle').value.trim();
+  confirmedTitleSource='user';
   document.getElementById('titleConfirmPanel').classList.remove('on');
   runPreview();
 }
 
 function skipTitleConfirm(){
   confirmedTitle='';confirmedSubtitle='';
+  confirmedTitleSource='';
   document.getElementById('titleConfirmPanel').classList.remove('on');
   runPreview();
 }
@@ -540,6 +549,7 @@ function reParseWithCurrentTitles(){
 function removeFile(){
   currentFile=null;parsedParas=[];detectedTitle='';
   confirmedTitle='';confirmedSubtitle='';
+  confirmedTitleSource='';
   currentInputMode='file';
   document.getElementById('finfo').classList.remove('on');
   document.getElementById('titleConfirmPanel').classList.remove('on');
@@ -780,20 +790,54 @@ function isSuspectHeading(t){
 /* ═══════════════════════════════════════════════════
    主标题识别
 ═══════════════════════════════════════════════════ */
-function detectTitleArea(wordStyleH1,fileName,plainLines){
-  if(wordStyleH1&&wordStyleH1.trim()) return{title:wordStyleH1.trim(),source:'word-style'};
-  const fn=fileName.replace(/\.[^.]+$/,'').replace(/\d{1,4}$/,'').replace(/[_\-（(]\d+[）)]*$/,'').trim();
-  if(fn&&fn.length>=4&&fn.length<=50) return{title:fn,source:'filename'};
+function normalizeTitleText(text){
+  return (text||'')
+    .normalize('NFKC')
+    .replace(/[\s\u3000]+/g,'')
+    .replace(/["“”＂]/g,'"')
+    .replace(/['‘’＇]/g,"'")
+    .replace(/[-－—]+/g,'—');
+}
+
+function detectSubtitleAfterTitle(title,plainLines){
+  if(!title) return '';
+  const titleIndex=plainLines.findIndex(line=>normalizeTitleText(line)===normalizeTitleText(title));
+  if(titleIndex<0) return '';
+  const nearby=plainLines.slice(titleIndex+1,titleIndex+2).map(t=>(t||'').trim()).filter(Boolean);
+  return nearby.find(t=>
+    /^(——|—|--)\s*\S+/.test(t)||
+    /^（\d{4}年(?:\d{1,2}月)?）$/.test(t)
+  )||'';
+}
+
+function isNumberedSectionHeading(text){
+  const t=(text||'').trim();
+  return /^(?:[一二三四五六七八九十百]+[、．.]|（[一二三四五六七八九十百]+）|\d+[.、．]|第[一二三四五六七八九十百\d]+[章节部分篇])/.test(t);
+}
+
+function detectTitleArea(wordStyleH1,plainLines){
   const first=(plainLines[0]||'').trim();
-  if(first.length>=6&&first.length<=50&&
+  const titleLengthLooksValid=first.length>=6||
+    /(?:通知|通报|报告|请示|函|决定|意见|方案|总结|计划|公告|简报|纪要)$/.test(first);
+  if(first.length>=4&&first.length<=50&&titleLengthLooksValid&&
+     !isNumberedSectionHeading(first)&&
      !/[。；]$/.test(first)&&
      !/^[尊敬亲爱各位]/.test(first)&&
      !/：$/.test(first)&&
      classify(first)==='body'&&
      !classifySpecial(first)){
-    return{title:first,source:'heuristic'};
+    const source=wordStyleH1&&normalizeTitleText(first)===normalizeTitleText(wordStyleH1)
+      ?'word-style'
+      :'heuristic';
+    return{title:first,subtitle:detectSubtitleAfterTitle(first,plainLines),source};
   }
-  return{title:'',source:'none'};
+  const wordTitle=(wordStyleH1||'').trim();
+  if(wordTitle&&
+     normalizeTitleText(first)===normalizeTitleText(wordTitle)&&
+     !isNumberedSectionHeading(wordTitle)){
+    return{title:wordTitle,subtitle:detectSubtitleAfterTitle(wordTitle,plainLines),source:'word-style'};
+  }
+  return{title:'',subtitle:'',source:'none'};
 }
 
 /* ═══════════════════════════════════════════════════
@@ -848,7 +892,6 @@ async function runPreview(){
     const extracted=ext==='txt'?await extractTxt(currentFile):await extractDocx(currentFile);
     const rawItems=extracted.items;
     const wordStyleTitle=extracted.wordStyleTitle||'';
-    const fileNameTitle=currentFile.name;
     addLog('ok',`文件解析完成，共 ${rawItems.length} 段`);
 
     const opts={
@@ -864,17 +907,17 @@ async function runPreview(){
     let finalDocTitle=confirmedTitle;
     if(!finalDocTitle){
       const plainLines=rawItems.filter(i=>!i.isTable).map(i=>i.text);
-      const fileNameForTitle=currentInputMode==='paste'?'':fileNameTitle;
-      const ti=detectTitleArea(wordStyleTitle,fileNameForTitle,plainLines);
+      const ti=detectTitleArea(wordStyleTitle,plainLines);
       finalDocTitle=ti.title;
       detectedTitle=ti.title;
+      if(!confirmedSubtitle) confirmedSubtitle=ti.subtitle;
       if(ti.source==='none') addLog('ok','未设置主标题，当前按正文片段处理');
       else addLog('ok',`主标题（${ti.source}）：${ti.title.slice(0,25)}`);
     } else {
       detectedTitle=finalDocTitle;
-      addLog('ok',`主标题（用户确认）：${finalDocTitle.slice(0,25)}`);
+      addLog('ok',`主标题（${confirmedTitleSource||'自动识别'}）：${finalDocTitle.slice(0,25)}`);
     }
-    if(confirmedSubtitle) addLog('ok',`副标题（用户确认）：${confirmedSubtitle.slice(0,20)}`);
+    if(confirmedSubtitle) addLog('ok',`副标题（${confirmedTitleSource||'自动识别'}）：${confirmedSubtitle.slice(0,20)}`);
 
     pg(40,'格式清洗…');
 
@@ -1011,8 +1054,12 @@ async function runPreview(){
 
       // 主标题排除：与用户确认/检测标题完全匹配的段落标记为doc-title并跳过编号
       // ★ Bug1修复：去掉 item.type!=='h1' 的错误限制，Word h1样式主标题也能被正确剔除
-      if(finalDocTitle&&item.text.replace(/\s/g,'')===finalDocTitle.replace(/\s/g,'')){
+      if(finalDocTitle&&normalizeTitleText(item.text)===normalizeTitleText(finalDocTitle)){
         parsedParas.push({id,text:item.text,type:'doc-title',suspect:false,autoNum:false});
+        continue;
+      }
+      if(confirmedSubtitle&&normalizeTitleText(item.text)===normalizeTitleText(confirmedSubtitle)){
+        parsedParas.push({id,text:item.text,type:'subtitle',suspect:false,autoNum:false});
         continue;
       }
       if(item.type==='doc-title'||item.type==='subtitle'){
@@ -1110,8 +1157,10 @@ async function runPreview(){
    渲染预览（支持 contenteditable 直接编辑）
 ═══════════════════════════════════════════════════ */
 function renderPreview(){
-  const finalTitle   = confirmedTitle   || detectedTitle || '';
-  const finalSubtitle= confirmedSubtitle|| '';
+  const docTitlePara=parsedParas.find(p=>p.type==='doc-title');
+  const subtitlePara=parsedParas.find(p=>p.type==='subtitle');
+  const finalTitle=confirmedTitle||(docTitlePara?docTitlePara.text:'')||detectedTitle||'';
+  const finalSubtitle=confirmedSubtitle||(subtitlePara?subtitlePara.text:'')||'';
   const layoutMeta=getLayoutMeta();
 
   let html='';
@@ -1139,6 +1188,7 @@ function renderPreview(){
   const SPECIAL_TYPES=['salutation','closing','sender','date'];
 
   for(const p of parsedParas){
+    if(p.type==='doc-title'||p.type==='subtitle'||p.type==='delete') continue;
     const isSpecial=SPECIAL_TYPES.includes(p.type);
     const isSplitT =p.isSplitTitle&&p.suspect;
     const isWordH  =p.isWordHeading;

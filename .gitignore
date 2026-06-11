@@ -1,0 +1,6 @@
+# Local regression fixtures may contain user-provided documents.
+/测试文稿/
+
+# These local end-to-end tests depend on private fixtures and temporary tooling.
+/tests/real-docx-title-regression.test.js
+/tests/upload-title.e2e.test.js
