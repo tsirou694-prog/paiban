@@ -84,6 +84,9 @@ header h1{font-size:17px;font-family:'SimHei','黑体',sans-serif;letter-spacing
 .paste-textarea:focus{border-color:var(--red);box-shadow:0 0 0 2px rgba(139,26,26,.08);}
 .paste-actions{display:flex;align-items:center;gap:10px;margin-top:8px;}
 .paste-note{font-size:11.5px;color:var(--muted);}
+.paste-status{margin-top:6px;font-size:11.5px;color:#8A8175;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;}
+.paste-status.warn{color:#B45309;}
+.paste-count{white-space:nowrap;}
 
 .finfo{display:none;align-items:center;gap:12px;padding:10px 14px;background:#F0F7F0;border:1px solid #A5D6A7;border-radius:4px;margin-top:10px;}
 .finfo.on{display:flex;}
@@ -202,7 +205,8 @@ header h1{font-size:17px;font-family:'SimHei','黑体',sans-serif;letter-spacing
 .btn-ghost:hover{background:var(--bg);}
 .btn-main{background:var(--red);color:#fff;border-color:#6B1010;font-size:14px;padding:10px 26px;}
 .btn-main:hover{background:var(--red2);}
-.btn-main:disabled{background:#9E9E9E;border-color:#757575;cursor:not-allowed;transform:none;}
+.btn:disabled{background:#EEE;color:#AAA;border-color:#DDD;cursor:not-allowed;transform:none;}
+.btn-main:disabled{background:#9E9E9E;color:#fff;border-color:#757575;cursor:not-allowed;transform:none;}
 
 .toast{position:fixed;bottom:68px;left:50%;transform:translateX(-50%) translateY(14px);background:#1A1612;color:#fff;padding:10px 22px;border-radius:4px;font-size:14px;font-family:'SimHei',sans-serif;opacity:0;transition:.25s;pointer-events:none;z-index:999;white-space:nowrap;}
 .toast.on{opacity:1;transform:translateX(-50%) translateY(0);}
@@ -240,17 +244,21 @@ header h1{font-size:17px;font-family:'SimHei','黑体',sans-serif;letter-spacing
 
       <div class="upzone" id="upzone"
         ondragover="onDragOver(event)" ondragleave="onDragLeave(event)" ondrop="onDrop(event)">
-        <input type="file" id="fileInput" accept=".docx,.txt" onchange="onFileSelect(event)">
+        <input type="file" id="fileInput" accept=".docx,.txt,.md" onchange="onFileSelect(event)">
         <div class="up-icon">📂</div>
         <div class="up-main">拖拽文件到此，或点击选择</div>
-        <div class="up-sub">支持 .docx（Word）和 .txt 纯文本</div>
+        <div class="up-sub">支持 .docx（Word）、.txt 纯文本和 .md Markdown</div>
         <div class="up-note">⚠️ .doc 旧格式请先在 Word/WPS 另存为 .docx 再上传</div>
         <div class="up-note">文件仅在本地浏览器中处理，不上传任何服务器</div>
       </div>
 
       <div class="paste-section">
         <div class="paste-title">粘贴文本排版</div>
-        <textarea id="pasteInput" class="paste-textarea" placeholder="可直接粘贴一段正文、请示报告片段、汇报材料或 AI 生成内容。没有主标题也可以解析为正文片段。"></textarea>
+        <textarea id="pasteInput" class="paste-textarea" maxlength="200000" oninput="onPasteInputChange()" onpaste="onPasteText(event)" placeholder="可直接粘贴一段正文、请示报告片段、汇报材料或 AI 生成内容。没有主标题也可以解析为正文片段。"></textarea>
+        <div class="paste-status" id="pasteStatus">
+          <span id="pasteHint">最多支持粘贴 200,000 字；超长材料建议上传 .docx、.txt 或 .md 文件。</span>
+          <span class="paste-count" id="pasteCount">0 / 200,000</span>
+        </div>
         <div class="paste-actions">
           <button class="btn btn-ghost" onclick="usePastedText()">使用粘贴文本解析</button>
           <button class="btn btn-ghost" onclick="clearPastedText()">清空</button>
@@ -398,6 +406,8 @@ header h1{font-size:17px;font-family:'SimHei','黑体',sans-serif;letter-spacing
     <span style="color:#B0A898;">提示：需本机安装方正系列字体，否则 Word 将回退至默认字体。</span>
   </div>
   <div class="abtns">
+    <button class="btn btn-ghost" id="undoBtn" onclick="undoPreviewChange()" disabled>↶ 撤销</button>
+    <button class="btn btn-ghost" id="redoBtn" onclick="redoPreviewChange()" disabled>↷ 恢复</button>
     <button class="btn btn-ghost" onclick="reParseWithCurrentTitles()">👁 预览排版</button>
     <button class="btn btn-main" id="exportBtn" onclick="exportDocx()" disabled>⬇ 下载公文 Word（.docx）</button>
   </div>
@@ -421,6 +431,139 @@ let currentInputMode = 'file';
 let confirmedTitle    = '';
 let confirmedSubtitle = '';
 let confirmedTitleSource = '';
+const PASTE_TEXT_MAX_CHARS = 200000;
+const PASTE_TEXT_WARN_CHARS = 120000;
+const HISTORY_LIMIT = 30;
+let undoStack = [];
+let redoStack = [];
+
+function fmtInt(n){
+  return Number(n||0).toLocaleString('zh-CN');
+}
+
+function isTextLikeExt(ext){
+  return ['txt','md'].includes((ext||'').toLowerCase());
+}
+
+function setPasteStatus(message,isWarn=false){
+  const status=document.getElementById('pasteStatus');
+  const hint=document.getElementById('pasteHint');
+  if(!status||!hint) return;
+  status.classList.toggle('warn',!!isWarn);
+  hint.textContent=message;
+}
+
+function updatePasteMeter(message='',isWarn=false){
+  const input=document.getElementById('pasteInput');
+  const count=document.getElementById('pasteCount');
+  if(!input||!count) return;
+  const len=input.value.length;
+  count.textContent=`${fmtInt(len)} / ${fmtInt(PASTE_TEXT_MAX_CHARS)}`;
+  if(message){
+    setPasteStatus(message,isWarn);
+  } else if(len>=PASTE_TEXT_MAX_CHARS){
+    setPasteStatus(`已达到粘贴上限 ${fmtInt(PASTE_TEXT_MAX_CHARS)} 字，后续内容不会导入；建议改为上传 .docx、.txt 或 .md 文件。`,true);
+  } else if(len>=PASTE_TEXT_WARN_CHARS){
+    setPasteStatus('当前粘贴内容较长，如浏览器输入卡顿或材料继续变长，建议上传 .docx、.txt 或 .md 文件。',true);
+  } else {
+    setPasteStatus(`最多支持粘贴 ${fmtInt(PASTE_TEXT_MAX_CHARS)} 字；超长材料建议上传 .docx、.txt 或 .md 文件。`,false);
+  }
+}
+
+function onPasteInputChange(){
+  const input=document.getElementById('pasteInput');
+  if(input&&input.value.length>PASTE_TEXT_MAX_CHARS){
+    const overflow=input.value.length-PASTE_TEXT_MAX_CHARS;
+    input.value=input.value.slice(0,PASTE_TEXT_MAX_CHARS);
+    updatePasteMeter(`输入内容已超过上限，已截断 ${fmtInt(overflow)} 字；请上传 .docx、.txt 或 .md 保留完整长文。`,true);
+    showToast('粘贴文本过长，已截断超出部分');
+    return;
+  }
+  updatePasteMeter();
+}
+
+function onPasteText(e){
+  const input=document.getElementById('pasteInput');
+  const pasted=e.clipboardData?.getData('text')||'';
+  if(!input||!pasted) return;
+  const start=input.selectionStart??input.value.length;
+  const end=input.selectionEnd??input.value.length;
+  const existingLen=input.value.length-(end-start);
+  const allowed=PASTE_TEXT_MAX_CHARS-existingLen;
+  if(allowed< pasted.length){
+    e.preventDefault();
+    const accepted=pasted.slice(0,Math.max(0,allowed));
+    input.setRangeText(accepted,start,end,'end');
+    const truncated=pasted.length-accepted.length;
+    updatePasteMeter(`长文已粘贴前 ${fmtInt(accepted.length)} 字，超出 ${fmtInt(truncated)} 字未导入；建议上传 .docx、.txt 或 .md 文件处理完整内容。`,true);
+    showToast(`粘贴文本过长，已截断 ${fmtInt(truncated)} 字`);
+  } else {
+    setTimeout(()=>updatePasteMeter(),0);
+  }
+}
+
+function cloneState(){
+  return{
+    parsedParas: JSON.parse(JSON.stringify(parsedParas)),
+    detectedTitle,
+    confirmedTitle,
+    confirmedSubtitle,
+    confirmedTitleSource
+  };
+}
+
+function restoreState(state){
+  parsedParas=JSON.parse(JSON.stringify(state.parsedParas||[]));
+  detectedTitle=state.detectedTitle||'';
+  confirmedTitle=state.confirmedTitle||'';
+  confirmedSubtitle=state.confirmedSubtitle||'';
+  confirmedTitleSource=state.confirmedTitleSource||'';
+}
+
+function updateHistoryButtons(){
+  const undoBtn=document.getElementById('undoBtn');
+  const redoBtn=document.getElementById('redoBtn');
+  if(undoBtn) undoBtn.disabled=undoStack.length===0;
+  if(redoBtn) redoBtn.disabled=redoStack.length===0;
+}
+
+function clearHistory(){
+  undoStack=[];
+  redoStack=[];
+  updateHistoryButtons();
+}
+
+function recordHistory(){
+  undoStack.push(cloneState());
+  if(undoStack.length>HISTORY_LIMIT) undoStack.shift();
+  redoStack=[];
+  updateHistoryButtons();
+}
+
+function restorePreviewFromHistory(state){
+  const wrap=document.getElementById('pvwrap');
+  const st=wrap?wrap.scrollTop:0;
+  restoreState(state);
+  renderPreview();
+  refreshStats();
+  if(wrap) wrap.scrollTop=st;
+}
+
+function undoPreviewChange(){
+  if(!undoStack.length) return;
+  redoStack.push(cloneState());
+  restorePreviewFromHistory(undoStack.pop());
+  updateHistoryButtons();
+  showToast('已撤销上一步修改');
+}
+
+function redoPreviewChange(){
+  if(!redoStack.length) return;
+  undoStack.push(cloneState());
+  restorePreviewFromHistory(redoStack.pop());
+  updateHistoryButtons();
+  showToast('已恢复上一步修改');
+}
 
 // 表格选项联动
 function onTableOptChange(){
@@ -462,7 +605,7 @@ function onFileSelect(e){const f=e.target.files[0];if(f)handleFile(f);}
 
 function handleFile(f){
   const ext=f.name.split('.').pop().toLowerCase();
-  if(!['docx','txt'].includes(ext)){showToast('仅支持 .docx 和 .txt 格式');return;}
+  if(!['docx','txt','md'].includes(ext)){showToast('仅支持 .docx、.txt 和 .md 格式');return;}
   currentFile=f;
   currentInputMode='file';
   confirmedTitle='';confirmedSubtitle='';
@@ -476,6 +619,10 @@ function handleFile(f){
 function usePastedText(){
   const text=(document.getElementById('pasteInput').value||'').trim();
   if(!text){showToast('请先粘贴文本内容');return;}
+  if(text.length>=PASTE_TEXT_MAX_CHARS){
+    updatePasteMeter(`当前粘贴文本已达到 ${fmtInt(PASTE_TEXT_MAX_CHARS)} 字上限，可能不是完整原文；建议上传 .docx、.txt 或 .md 文件。`,true);
+    showToast('粘贴文本已达到上限，建议上传文档处理完整长文');
+  }
   currentFile=new File([text], '片段.txt', {type:'text/plain'});
   currentInputMode='paste';
   confirmedTitle='';confirmedSubtitle='';
@@ -489,6 +636,7 @@ function usePastedText(){
 
 function clearPastedText(){
   document.getElementById('pasteInput').value='';
+  updatePasteMeter();
   if(currentInputMode==='paste') removeFile();
 }
 
@@ -501,7 +649,7 @@ async function detectTitlesBeforeParse(f,ext,autoParseWhenDetected){
   panel.classList.remove('on');
   // 快速扫描：只提取文本用于标题检测，不完整走分类流程
   try{
-    const extracted=ext==='txt'?await extractTxt(f):await extractDocx(f);
+    const extracted=isTextLikeExt(ext)?await extractTxt(f):await extractDocx(f);
     const wordStyleTitle=extracted.wordStyleTitle||'';
     const plainLines=extracted.items.filter(i=>!i.isTable).map(i=>i.text);
     const ti=detectTitleArea(wordStyleTitle,plainLines);
@@ -551,6 +699,7 @@ function removeFile(){
   confirmedTitle='';confirmedSubtitle='';
   confirmedTitleSource='';
   currentInputMode='file';
+  clearHistory();
   document.getElementById('finfo').classList.remove('on');
   document.getElementById('titleConfirmPanel').classList.remove('on');
   document.getElementById('fileInput').value='';
@@ -799,6 +948,10 @@ function normalizeTitleText(text){
     .replace(/[-－—]+/g,'—');
 }
 
+function stripMarkdownHeadingMarker(text){
+  return (text||'').trim().replace(/^#{1,6}\s+/, '').trim();
+}
+
 function detectSubtitleAfterTitle(title,plainLines){
   if(!title) return '';
   const titleIndex=plainLines.findIndex(line=>normalizeTitleText(line)===normalizeTitleText(title));
@@ -816,7 +969,8 @@ function isNumberedSectionHeading(text){
 }
 
 function detectTitleArea(wordStyleH1,plainLines){
-  const first=(plainLines[0]||'').trim();
+  const titleLines=(plainLines||[]).map(stripMarkdownHeadingMarker);
+  const first=(titleLines[0]||'').trim();
   const titleLengthLooksValid=first.length>=6||
     /(?:通知|通报|报告|请示|函|决定|意见|方案|总结|计划|公告|简报|纪要)$/.test(first);
   if(first.length>=4&&first.length<=50&&titleLengthLooksValid&&
@@ -829,13 +983,13 @@ function detectTitleArea(wordStyleH1,plainLines){
     const source=wordStyleH1&&normalizeTitleText(first)===normalizeTitleText(wordStyleH1)
       ?'word-style'
       :'heuristic';
-    return{title:first,subtitle:detectSubtitleAfterTitle(first,plainLines),source};
+    return{title:first,subtitle:detectSubtitleAfterTitle(first,titleLines),source};
   }
-  const wordTitle=(wordStyleH1||'').trim();
+  const wordTitle=stripMarkdownHeadingMarker(wordStyleH1);
   if(wordTitle&&
      normalizeTitleText(first)===normalizeTitleText(wordTitle)&&
      !isNumberedSectionHeading(wordTitle)){
-    return{title:wordTitle,subtitle:detectSubtitleAfterTitle(wordTitle,plainLines),source:'word-style'};
+    return{title:wordTitle,subtitle:detectSubtitleAfterTitle(wordTitle,titleLines),source:'word-style'};
   }
   return{title:'',subtitle:'',source:'none'};
 }
@@ -885,11 +1039,12 @@ async function runPreview(){
   if(!currentFile){showToast('请先上传文件');return;}
   pg(10,'读取文件…');clearLog();
   parsedParas=[];fixCount=0;numFixCount=0;tableCount=0;detectedTitle='';paraIdCounter=0;
+  clearHistory();
 
   try{
     const ext=currentFile.name.split('.').pop().toLowerCase();
     pg(25,'解析文档…');
-    const extracted=ext==='txt'?await extractTxt(currentFile):await extractDocx(currentFile);
+    const extracted=isTextLikeExt(ext)?await extractTxt(currentFile):await extractDocx(currentFile);
     const rawItems=extracted.items;
     const wordStyleTitle=extracted.wordStyleTitle||'';
     addLog('ok',`文件解析完成，共 ${rawItems.length} 段`);
@@ -1125,19 +1280,7 @@ async function runPreview(){
 
     pg(85,'渲染预览…');
     renderPreview();
-
-    const cnt=t=>parsedParas.filter(p=>p.type===t).length;
-    document.getElementById('sChar').textContent=parsedParas.filter(p=>!['table','doc-title','subtitle'].includes(p.type)).reduce((s,p)=>s+p.text.length,0);
-    document.getElementById('sPara').textContent=cnt('body');
-    document.getElementById('sH1').textContent=cnt('h1');
-    document.getElementById('sH2').textContent=cnt('h2')+cnt('h2label');
-    document.getElementById('sH3').textContent=cnt('h3');
-    document.getElementById('sFig').textContent=cnt('figcaption')+cnt('figcaption-table');
-    document.getElementById('sNum').textContent=numFixCount;
-    document.getElementById('sFix').textContent=fixCount;
-    document.getElementById('sTbl').textContent=tableCount;
-    document.getElementById('sTblCaption').textContent=cnt('figcaption-table');
-    document.getElementById('sAutoNum').textContent=autoNumbered.length;
+    refreshStats();
     document.getElementById('stats').classList.add('on');
 
     pg(100,'完成');
@@ -1308,6 +1451,25 @@ function renderPreview(){
   }
 }
 
+function refreshStats(){
+  const cnt=t=>parsedParas.filter(p=>p.type===t).length;
+  const set=(id,value)=>{
+    const el=document.getElementById(id);
+    if(el) el.textContent=value;
+  };
+  set('sChar',parsedParas.filter(p=>!['table','doc-title','subtitle'].includes(p.type)).reduce((s,p)=>s+(p.text||'').length,0));
+  set('sPara',cnt('body'));
+  set('sH1',cnt('h1'));
+  set('sH2',cnt('h2')+cnt('h2label'));
+  set('sH3',cnt('h3'));
+  set('sFig',cnt('figcaption')+cnt('figcaption-table'));
+  set('sNum',numFixCount);
+  set('sFix',fixCount);
+  set('sTbl',cnt('table'));
+  set('sTblCaption',cnt('figcaption-table'));
+  set('sAutoNum',parsedParas.filter(p=>p.autoNum).length);
+}
+
 /* ═══════════════════════════════════════════════════
    交互
 ═══════════════════════════════════════════════════ */
@@ -1316,17 +1478,24 @@ function onParaEdit(id,el){
   if(!p) return;
   const newText=el.innerText.trim();
   if(newText===p.text) return;
+  recordHistory();
   p.text=newText;
   p.autoNum=false; // 手动编辑后撤销自动编号标记
+  const wrap=document.getElementById('pvwrap');
+  const st=wrap?wrap.scrollTop:0;
+  renderPreview();
+  refreshStats();
+  if(wrap) wrap.scrollTop=st;
 }
 
 function setType(id,newType){
   const p=parsedParas.find(x=>x.id===id);
   if(!p) return;
+  recordHistory();
   if(newType==='delete'){
     parsedParas=parsedParas.filter(x=>x.id!==id);
-    const row=document.getElementById('row-'+id);
-    if(row) row.remove();
+    renderPreview();
+    refreshStats();
     showToast('已删除该段落');
     return;
   }
@@ -1336,6 +1505,7 @@ function setType(id,newType){
   const wrap=document.getElementById('pvwrap');
   const st=wrap.scrollTop;
   renderPreview();
+  refreshStats();
   wrap.scrollTop=st;
   showToast('已设为：'+({'doc-title':'主标题','subtitle':'副标题','h1':'一级标题','h2':'二级标题','h3':'三级标题','h4':'四级标题','body':'正文','salutation':'称呼行','closing':'结语','sender':'落款单位','date':'落款日期'}[newType]||newType));
 }
@@ -1343,10 +1513,12 @@ function setType(id,newType){
 function undoAutoNum(id){
   const p=parsedParas.find(x=>x.id===id);
   if(!p||!p.autoNum) return;
+  recordHistory();
   p.text=p.origText;p.type='body';p.autoNum=false;p.suspect=false;
   const wrap=document.getElementById('pvwrap');
   const st=wrap.scrollTop;
   renderPreview();
+  refreshStats();
   wrap.scrollTop=st;
   showToast('已撤销自动编号');
 }
@@ -1749,6 +1921,8 @@ function showToast(msg){
   t.textContent=msg;t.classList.add('on');
   clearTimeout(_tt);_tt=setTimeout(()=>t.classList.remove('on'),3000);
 }
+
+document.addEventListener('DOMContentLoaded',()=>updatePasteMeter());
 
 </script>
 </body>

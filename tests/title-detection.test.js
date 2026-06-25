@@ -49,6 +49,20 @@ assert.deepEqual(
   'the first title and its adjacent subtitle should be detected'
 );
 
+assert.deepEqual(
+  JSON.parse(JSON.stringify(detect('', [
+    '# 2026年上半年工作总结',
+    '## 一、主要工作',
+    '正文内容。',
+  ]))),
+  {
+    title: '2026年上半年工作总结',
+    subtitle: '',
+    source: 'heuristic',
+  },
+  'Markdown heading markers should not become part of the detected document title'
+);
+
 assert.equal(
   detect('', ['工作报告', '正文内容。']).title,
   '工作报告',
