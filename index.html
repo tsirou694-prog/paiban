@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>公文一键排版工具</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+<script src="vendor/jszip-3.10.1/jszip.min.js"></script>
+<script src="vendor/mammoth-1.6.0/mammoth.browser.min.js"></script>
 <style>
 :root{
   --red:#8B1A1A;--red2:#B52A2A;--bg:#F4F1EC;--panel:#FDFCFA;
@@ -210,6 +210,8 @@ header h1{font-size:17px;font-family:'SimHei','黑体',sans-serif;letter-spacing
 
 .toast{position:fixed;bottom:68px;left:50%;transform:translateX(-50%) translateY(14px);background:#1A1612;color:#fff;padding:10px 22px;border-radius:4px;font-size:14px;font-family:'SimHei',sans-serif;opacity:0;transition:.25s;pointer-events:none;z-index:999;white-space:nowrap;}
 .toast.on{opacity:1;transform:translateX(-50%) translateY(0);}
+.dependency-status{display:none;padding:8px 14px;border:1px solid #C8E6C9;background:#F1F8E9;color:#33691E;border-radius:3px;font-size:12px;line-height:1.6;}
+.dependency-status.warn{display:block;border-color:#FFE082;background:#FFF8E1;color:#795548;}
 
 @media(max-width:900px){.stds{grid-template-columns:1fr 1fr;}.opts{grid-template-columns:1fr 1fr;}}
 </style>
@@ -222,6 +224,8 @@ header h1{font-size:17px;font-family:'SimHei','黑体',sans-serif;letter-spacing
 </header>
 
 <div class="wrap">
+
+  <div class="dependency-status" id="dependencyStatus" role="status" aria-live="polite">正在检查本地离线组件…</div>
 
   <!-- 排版标准说明 -->
   <div class="card">
@@ -716,6 +720,9 @@ function removeFile(){
    文件解析
 ═══════════════════════════════════════════════════ */
 async function extractDocx(file){
+  if(typeof mammoth==='undefined'||!mammoth||typeof mammoth.convertToHtml!=='function'){
+    throw new Error('Word 导入组件不可用，请重新下载并解压完整工具包，保留 index.html 旁的 vendor 文件夹');
+  }
   return new Promise((resolve,reject)=>{
     const reader=new FileReader();
     reader.onload=async e=>{
@@ -1528,6 +1535,10 @@ function undoAutoNum(id){
 ═══════════════════════════════════════════════════ */
 async function exportDocx(){
   if(!parsedParas.length){showToast('请先预览排版');return;}
+  if(typeof JSZip!=='function'||!JSZip.prototype||typeof JSZip.prototype.generateAsync!=='function'){
+    const message='Word 导出组件不可用，请重新下载并解压完整工具包，保留 index.html 旁的 vendor 文件夹';
+    addLog('warn',message);showToast(message);return;
+  }
   const btn=document.getElementById('exportBtn');
   btn.disabled=true;btn.textContent='⏳ 生成中…';
 
@@ -1922,7 +1933,22 @@ function showToast(msg){
   clearTimeout(_tt);_tt=setTimeout(()=>t.classList.remove('on'),3000);
 }
 
-document.addEventListener('DOMContentLoaded',()=>updatePasteMeter());
+function updateDependencyStatus(){
+  const el=document.getElementById('dependencyStatus');
+  if(!el) return;
+  const missing=[];
+  if(typeof JSZip!=='function'||!JSZip.prototype||typeof JSZip.prototype.generateAsync!=='function') missing.push('Word 导出');
+  if(typeof mammoth!=='object'||!mammoth||typeof mammoth.convertToHtml!=='function') missing.push('Word 导入');
+  if(missing.length){
+    el.classList.add('warn');
+    el.textContent='本地离线组件缺失：'+missing.join('、')+'不可用；粘贴文本和 TXT/Markdown 导入仍可使用。';
+  }else{
+    el.classList.remove('warn');
+    el.textContent='本地离线组件已就绪：Word 导入与导出可用。';
+  }
+}
+
+document.addEventListener('DOMContentLoaded',()=>{updatePasteMeter();updateDependencyStatus();});
 
 </script>
 </body>
